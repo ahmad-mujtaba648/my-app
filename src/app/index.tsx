@@ -9,247 +9,386 @@ import {
   TextInput,
   Pressable,
   Alert,
+  StatusBar,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-interface RecordItem {
+export type SeverityLevel = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+export type IncidentVector = "Brute Force" | "Endpoint" | "Phishing" | "Network" | "Malware";
+export type IncidentStatus = "Open" | "In Triage" | "Contained" | "Resolved";
+
+export interface IncidentRecord {
   id: string;
   title: string;
-  category: string;
+  vector: IncidentVector;
+  severity: SeverityLevel;
+  status: IncidentStatus;
+  indicator: string;
+  loggedAt: string;
 }
 
-const STORAGE_KEY = "@user_records_data";
-const CATEGORY_OPTIONS = ["Work", "Study", "Development", "Personal", "Assignment"];
+const STORAGE_KEY = "@soc_incident_telemetry_v2";
 
-export default function HomeScreen() {
+const VECTOR_OPTIONS: IncidentVector[] = [
+  "Brute Force",
+  "Endpoint",
+  "Phishing",
+  "Network",
+  "Malware",
+];
+
+const SEVERITY_OPTIONS: SeverityLevel[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
+
+export default function IncidentHomeScreen() {
   const router = useRouter();
 
-  const [items, setItems] = useState<RecordItem[]>([]);
-  const [title, setTitle] = useState("");
-  const [category, setCategory] = useState("Work");
+  const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
+  const [title, setTitle] = useState<string>("");
+  const [indicator, setIndicator] = useState<string>("");
+  const [vector, setVector] = useState<IncidentVector>("Brute Force");
+  const [severity, setSeverity] = useState<SeverityLevel>("HIGH");
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState<string>("");
 
   useEffect(() => {
-    loadStoredRecords();
+    loadIncidents();
   }, []);
 
-  const loadStoredRecords = async () => {
+  const loadIncidents = async () => {
     try {
       const data = await AsyncStorage.getItem(STORAGE_KEY);
       if (data) {
-        setItems(JSON.parse(data));
+        setIncidents(JSON.parse(data));
+      } else {
+        const seedTelemetry: IncidentRecord[] = [
+          {
+            id: "SEC-8041",
+            title: "Repeated SSH Authentication Failures",
+            vector: "Brute Force",
+            severity: "HIGH",
+            status: "In Triage",
+            indicator: "192.168.1.105:22",
+            loggedAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          },
+        ];
+        setIncidents(seedTelemetry);
+        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(seedTelemetry));
       }
     } catch {
-      Alert.alert("Error", "Unable to load saved records.");
+      Alert.alert("Error", "Unable to retrieve incident logs from local storage.");
     }
   };
 
-  const saveToLocalStorage = async (updatedItems: RecordItem[]) => {
+  const persistRecords = async (updated: IncidentRecord[]) => {
     try {
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updatedItems));
+      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
     } catch {
-      Alert.alert("Error", "Unable to persist data locally.");
+      Alert.alert("Storage Error", "Failed to commit incident telemetry.");
     }
   };
 
-  const handleSaveRecord = () => {
+  const handleCommitRecord = () => {
     if (!title.trim()) {
-      Alert.alert("Validation", "Please provide a valid record title.");
+      Alert.alert("Validation", "Incident description cannot be blank.");
       return;
     }
 
     if (editingId) {
-      const updated = items.map((item) =>
+      const updated = incidents.map((item) =>
         item.id === editingId
-          ? { ...item, title: title.trim(), category }
+          ? {
+              ...item,
+              title: title.trim(),
+              vector,
+              severity,
+              indicator: indicator.trim() || "N/A",
+            }
           : item
       );
-      setItems(updated);
-      saveToLocalStorage(updated);
+      setIncidents(updated);
+      persistRecords(updated);
       setEditingId(null);
     } else {
-      const newItem: RecordItem = {
-        id: Date.now().toString(),
+      const newEntry: IncidentRecord = {
+        id: `SEC-${Math.floor(1000 + Math.random() * 9000)}`,
         title: title.trim(),
-        category,
+        vector,
+        severity,
+        status: "Open",
+        indicator: indicator.trim() || "Localhost",
+        loggedAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
-      const updated = [newItem, ...items];
-      setItems(updated);
-      saveToLocalStorage(updated);
+      const updated = [newEntry, ...incidents];
+      setIncidents(updated);
+      persistRecords(updated);
     }
 
     setTitle("");
-    setCategory("Work");
+    setIndicator("");
+    setVector("Brute Force");
+    setSeverity("HIGH");
   };
 
-  const handleEdit = (item: RecordItem) => {
+  const handleInitiateEdit = (item: IncidentRecord) => {
     setEditingId(item.id);
     setTitle(item.title);
-    setCategory(item.category);
+    setVector(item.vector);
+    setSeverity(item.severity);
+    setIndicator(item.indicator);
   };
 
-  const handleDelete = (id: string) => {
-    Alert.alert("Delete Record", "Are you sure you want to delete this record?", [
+  const handleCycleStatus = (id: string) => {
+    const updated = incidents.map((item) => {
+      if (item.id === id) {
+        let next: IncidentStatus = "Open";
+        if (item.status === "Open") next = "In Triage";
+        else if (item.status === "In Triage") next = "Contained";
+        else if (item.status === "Contained") next = "Resolved";
+        else if (item.status === "Resolved") next = "Open";
+        return { ...item, status: next };
+      }
+      return item;
+    });
+    setIncidents(updated);
+    persistRecords(updated);
+  };
+
+  const handlePurge = (id: string) => {
+    Alert.alert("Purge Artifact", `Confirm deletion of incident artifact [${id}]?`, [
       { text: "Cancel", style: "cancel" },
       {
         text: "Delete",
         style: "destructive",
         onPress: () => {
-          const updated = items.filter((item) => item.id !== id);
-          setItems(updated);
-          saveToLocalStorage(updated);
+          const updated = incidents.filter((item) => item.id !== id);
+          setIncidents(updated);
+          persistRecords(updated);
         },
       },
     ]);
   };
 
-  const filteredItems = items.filter((item) => {
+  const filtered = incidents.filter((item) => {
     const q = searchQuery.toLowerCase();
     return (
       item.title.toLowerCase().includes(q) ||
-      item.category.toLowerCase().includes(q)
+      item.vector.toLowerCase().includes(q) ||
+      item.severity.toLowerCase().includes(q) ||
+      item.indicator.toLowerCase().includes(q)
     );
   });
 
+  const getSeverityColor = (sev: SeverityLevel) => {
+    switch (sev) {
+      case "CRITICAL": return "#f43f5e";
+      case "HIGH": return "#c084fc";
+      case "MEDIUM": return "#a5b4fc";
+      case "LOW": return "#38bdf8";
+    }
+  };
+
+  const getStatusColor = (st: IncidentStatus) => {
+    switch (st) {
+      case "Open": return "#f43f5e";
+      case "In Triage": return "#fbbf24";
+      case "Contained": return "#818cf8";
+      case "Resolved": return "#34d399";
+    }
+  };
+
+  const criticalCount = incidents.filter((i) => i.severity === "CRITICAL" && i.status !== "Resolved").length;
+  const inTriageCount = incidents.filter((i) => i.status === "In Triage").length;
+  const resolvedCount = incidents.filter((i) => i.status === "Resolved").length;
+
   return (
     <SafeAreaView style={styles.container}>
+      <StatusBar barStyle="light-content" backgroundColor="#0a0b10" />
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Header */}
         <View style={styles.header}>
-          <Text style={styles.greeting}>AHMAD MUJTABA! 👋</Text>
-          <Text style={styles.subtitle}>Manage your workflow and data seamlessly.</Text>
+          <View style={styles.monitorBadge}>
+            <View style={styles.statusDotLive} />
+            <Text style={styles.monitorText}>OPERATIONAL DEFENSE // LIVE</Text>
+          </View>
+          <Text style={styles.screenHeading}>Incident Management</Text>
+          <Text style={styles.screenSubheading}>Log, triage, and track threat telemetry offline.</Text>
         </View>
 
-        {/* Dashboard Hero Card */}
-        <View style={styles.heroCard}>
-          <Text style={styles.heroTitle}>Workspace Overview</Text>
-          <Text style={styles.heroText}>
-            Track activity metrics, manage records locally, and inspect external service integration.
+        <View style={styles.postureCard}>
+          <Text style={styles.postureTag}>DEFENSE POSTURE</Text>
+          <Text style={styles.postureTitle}>
+            {criticalCount > 0 ? "Elevated Alert State" : "Nominal Security Baseline"}
+          </Text>
+          <Text style={styles.postureDesc}>
+            {criticalCount > 0
+              ? `${criticalCount} high-priority breach artifacts pending containment.`
+              : "All system parameters normalized. No unaddressed alerts."}
           </Text>
           <TouchableOpacity
-            style={styles.heroButton}
+            style={styles.postureButton}
             onPress={() => router.push("/explore")}
-            activeOpacity={0.8}
+            activeOpacity={0.7}
           >
-            <Text style={styles.buttonText}>Explore Public Feed →</Text>
+            <Text style={styles.postureButtonText}>View Threat Feeds →</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Summary Metrics */}
-        <Text style={styles.sectionTitle}>Summary Metrics</Text>
-        <View style={styles.statsGrid}>
-          <View style={styles.statBox}>
-            <Text style={styles.statNumber}>{items.length}</Text>
-            <Text style={styles.statLabel}>Total</Text>
+        <Text style={styles.sectionTitle}>INCIDENT TELEMETRY</Text>
+        <View style={styles.metricsGrid}>
+          <View style={styles.metricCard}>
+            <Text style={[styles.metricNumber, { color: "#ffffff" }]}>{incidents.length}</Text>
+            <Text style={styles.metricLabel}>TOTAL</Text>
           </View>
-          <View style={styles.statBox}>
-            <Text style={styles.statNumber}>{filteredItems.length}</Text>
-            <Text style={styles.statLabel}>Visible</Text>
+          <View style={styles.metricCard}>
+            <Text style={[styles.metricNumber, { color: "#c084fc" }]}>{inTriageCount}</Text>
+            <Text style={styles.metricLabel}>IN TRIAGE</Text>
           </View>
-          <View style={styles.statBox}>
-            <Text style={styles.statNumber}>{editingId ? "Active" : "Normal"}</Text>
-            <Text style={styles.statLabel}>Status</Text>
+          <View style={styles.metricCard}>
+            <Text style={[styles.metricNumber, { color: "#34d399" }]}>{resolvedCount}</Text>
+            <Text style={styles.metricLabel}>RESOLVED</Text>
           </View>
         </View>
 
-        {/* Form Card */}
-        <View style={styles.formCard}>
-          <Text style={styles.cardHeader}>
-            {editingId ? "Update Record" : "Add New Record"}
+        <View style={styles.formContainer}>
+          <Text style={styles.formHeading}>
+            {editingId ? "Update Incident Artifact" : "Log New Incident"}
           </Text>
-          
+
           <TextInput
-            style={styles.input}
-            placeholder="Record Title or Name..."
-            placeholderTextColor="#94a3b8"
+            style={styles.textInput}
+            placeholder="Incident title (e.g. Rogue DHCP Server)"
+            placeholderTextColor="#64748b"
             value={title}
             onChangeText={setTitle}
           />
 
-          {/* Interactive Category Selector */}
-          <Text style={styles.label}>Select Category</Text>
+          <TextInput
+            style={styles.textInput}
+            placeholder="Target IP / Host / Identifier"
+            placeholderTextColor="#64748b"
+            value={indicator}
+            onChangeText={setIndicator}
+          />
+
+          <Text style={styles.inputLabel}>SEVERITY LEVEL</Text>
+          <View style={styles.selectorRow}>
+            {SEVERITY_OPTIONS.map((sev) => {
+              const active = severity === sev;
+              const color = getSeverityColor(sev);
+              return (
+                <Pressable
+                  key={sev}
+                  style={[
+                    styles.severityButton,
+                    active && { borderColor: color, backgroundColor: `${color}33` },
+                  ]}
+                  onPress={() => setSeverity(sev)}
+                >
+                  <Text style={[styles.severityButtonText, active && { color, fontWeight: "700" }]}>
+                    {sev}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Text style={styles.inputLabel}>ATTACK VECTOR</Text>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.categoryRow}
+            contentContainerStyle={styles.vectorScroll}
           >
-            {CATEGORY_OPTIONS.map((cat) => (
-              <Pressable
-                key={cat}
-                style={[
-                  styles.categoryChip,
-                  category === cat && styles.categoryChipSelected,
-                ]}
-                onPress={() => setCategory(cat)}
-              >
-                <Text
-                  style={[
-                    styles.categoryChipText,
-                    category === cat && styles.categoryChipTextSelected,
-                  ]}
+            {VECTOR_OPTIONS.map((opt) => {
+              const selected = vector === opt;
+              return (
+                <Pressable
+                  key={opt}
+                  style={[styles.vectorChip, selected && styles.vectorChipSelected]}
+                  onPress={() => setVector(opt)}
                 >
-                  {cat}
-                </Text>
-              </Pressable>
-            ))}
+                  <Text style={[styles.vectorChipText, selected && styles.vectorChipTextSelected]}>
+                    {opt}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </ScrollView>
 
           <TouchableOpacity
-            style={[styles.saveBtn, editingId ? styles.updateBtnColor : null]}
-            onPress={handleSaveRecord}
-            activeOpacity={0.8}
+            style={[styles.submitButton, editingId ? styles.submitButtonEdit : null]}
+            onPress={handleCommitRecord}
+            activeOpacity={0.7}
           >
-            <Text style={styles.buttonText}>
-              {editingId ? "Save Changes" : "+ Create Record"}
+            <Text style={styles.submitButtonText}>
+              {editingId ? "Commit Changes" : "+ Register Incident"}
             </Text>
           </TouchableOpacity>
         </View>
 
-        {/* Search Bar */}
         <TextInput
-          style={styles.searchInput}
-          placeholder="Search by title or category..."
-          placeholderTextColor="#94a3b8"
+          style={styles.searchField}
+          placeholder="Search by indicator, IP, or vector..."
+          placeholderTextColor="#64748b"
           value={searchQuery}
           onChangeText={setSearchQuery}
         />
 
-        {/* Records List */}
-        <Text style={styles.sectionTitle}>Stored Records</Text>
-        {filteredItems.length === 0 ? (
-          <View style={styles.emptyContainer}>
-            <Text style={styles.emptyText}>
-              No records match your criteria. Create a new record above.
-            </Text>
+        <Text style={styles.sectionTitle}>ACTIVE INCIDENT LOGS ({filtered.length})</Text>
+        {filtered.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyMessage}>No matching incident records found.</Text>
           </View>
         ) : (
-          filteredItems.map((item) => (
-            <View key={item.id} style={styles.recordItem}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.recordTitle}>{item.title}</Text>
-                <Text style={styles.recordCategory}>{item.category}</Text>
+          filtered.map((item) => {
+            const sevColor = getSeverityColor(item.severity);
+            const statusColor = getStatusColor(item.status);
+            return (
+              <View key={item.id} style={[styles.logCard, { borderLeftColor: sevColor }]}>
+                <View style={styles.logHeader}>
+                  <View style={styles.badgeRow}>
+                    <View style={[styles.sevPill, { borderColor: sevColor, backgroundColor: `${sevColor}26` }]}>
+                      <Text style={[styles.sevPillText, { color: sevColor }]}>{item.severity}</Text>
+                    </View>
+                    <View style={styles.vectorPill}>
+                      <Text style={styles.vectorPillText}>{item.vector}</Text>
+                    </View>
+                  </View>
+                  <Text style={styles.timestamp}>{item.loggedAt}</Text>
+                </View>
+
+                <Text style={styles.logTitle}>{item.title}</Text>
+
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>TARGET / IP:</Text>
+                  <Text style={styles.detailValue}>{item.indicator}</Text>
+                  <Text style={styles.detailIdLabel}>ID:</Text>
+                  <Text style={styles.detailIdValue}>{item.id}</Text>
+                </View>
+
+                <View style={styles.logFooter}>
+                  <Pressable
+                    style={[styles.statusButton, { borderColor: statusColor, backgroundColor: `${statusColor}22` }]}
+                    onPress={() => handleCycleStatus(item.id)}
+                  >
+                    <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
+                    <Text style={[styles.statusText, { color: statusColor }]}>{item.status}</Text>
+                  </Pressable>
+
+                  <View style={styles.buttonActionGroup}>
+                    <Pressable style={styles.editAction} onPress={() => handleInitiateEdit(item)}>
+                      <Text style={styles.actionLabel}>EDIT</Text>
+                    </Pressable>
+                    <Pressable style={styles.purgeAction} onPress={() => handlePurge(item.id)}>
+                      <Text style={styles.actionLabel}>PURGE</Text>
+                    </Pressable>
+                  </View>
+                </View>
               </View>
-              <View style={styles.actionsGroup}>
-                <Pressable
-                  style={styles.editButton}
-                  onPress={() => handleEdit(item)}
-                >
-                  <Text style={styles.actionBtnLabel}>Edit</Text>
-                </Pressable>
-                <Pressable
-                  style={styles.deleteButton}
-                  onPress={() => handleDelete(item.id)}
-                >
-                  <Text style={styles.actionBtnLabel}>Delete</Text>
-                </Pressable>
-              </View>
-            </View>
-          ))
+            );
+          })
         )}
       </ScrollView>
     </SafeAreaView>
@@ -259,219 +398,374 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#f8fafc",
+    backgroundColor: "#0a0b10",
   },
   scrollContent: {
-    paddingHorizontal: 20,
-    paddingTop: 15,
+    paddingHorizontal: 16,
+    paddingTop: 12,
     paddingBottom: 40,
   },
   header: {
-    marginBottom: 20,
-  },
-  greeting: {
-    fontSize: 26,
-    fontWeight: "bold",
-    color: "#0f172a",
-    marginBottom: 4,
-  },
-  subtitle: {
-    fontSize: 14,
-    color: "#64748b",
-  },
-  heroCard: {
-    backgroundColor: "#ffffff",
-    borderRadius: 16,
-    padding: 20,
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
-    elevation: 3,
-    marginBottom: 24,
-  },
-  heroTitle: {
-    fontSize: 19,
-    fontWeight: "600",
-    color: "#1e293b",
-    marginBottom: 8,
-  },
-  heroText: {
-    fontSize: 14,
-    lineHeight: 22,
-    color: "#475569",
-    marginBottom: 18,
-  },
-  heroButton: {
-    backgroundColor: "#0284c7",
-    paddingVertical: 12,
-    borderRadius: 10,
-    alignItems: "center",
-  },
-  buttonText: {
-    color: "#ffffff",
-    fontSize: 15,
-    fontWeight: "600",
-  },
-  sectionTitle: {
-    fontSize: 17,
-    fontWeight: "600",
-    color: "#1e293b",
-    marginBottom: 12,
-  },
-  statsGrid: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginBottom: 20,
-    gap: 10,
-  },
-  statBox: {
-    flex: 1,
-    backgroundColor: "#ffffff",
-    padding: 16,
-    borderRadius: 12,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
-  },
-  statNumber: {
-    fontSize: 20,
-    fontWeight: "bold",
-    color: "#0284c7",
-    marginBottom: 4,
-  },
-  statLabel: {
-    fontSize: 12,
-    color: "#64748b",
-  },
-  formCard: {
-    backgroundColor: "#ffffff",
-    borderRadius: 14,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
-    marginBottom: 16,
-    elevation: 2,
-  },
-  cardHeader: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#1e293b",
-    marginBottom: 12,
-  },
-  label: {
-    fontSize: 13,
-    fontWeight: "500",
-    color: "#64748b",
-    marginBottom: 8,
-  },
-  categoryRow: {
-    flexDirection: "row",
-    gap: 8,
     marginBottom: 16,
   },
-  categoryChip: {
-    paddingVertical: 7,
-    paddingHorizontal: 14,
-    borderRadius: 20,
-    backgroundColor: "#f1f5f9",
-    borderWidth: 1,
-    borderColor: "#cbd5e1",
-  },
-  categoryChipSelected: {
-    backgroundColor: "#0284c7",
-    borderColor: "#0284c7",
-  },
-  categoryChipText: {
-    fontSize: 13,
-    color: "#475569",
-    fontWeight: "500",
-  },
-  categoryChipTextSelected: {
-    color: "#ffffff",
-    fontWeight: "600",
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: "#cbd5e1",
-    borderRadius: 8,
-    padding: 11,
-    marginBottom: 14,
-    backgroundColor: "#f8fafc",
-    color: "#0f172a",
-    fontSize: 14,
-  },
-  saveBtn: {
-    backgroundColor: "#0284c7",
-    paddingVertical: 12,
-    borderRadius: 8,
-    alignItems: "center",
-  },
-  updateBtnColor: {
-    backgroundColor: "#d97706",
-  },
-  searchInput: {
-    borderWidth: 1,
-    borderColor: "#38bdf8",
-    backgroundColor: "#ffffff",
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 18,
-    color: "#0f172a",
-    fontSize: 14,
-  },
-  recordItem: {
-    backgroundColor: "#ffffff",
-    borderRadius: 12,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
-    marginBottom: 10,
+  monitorBadge: {
     flexDirection: "row",
     alignItems: "center",
-    elevation: 1,
+    marginBottom: 6,
+    gap: 6,
   },
-  recordTitle: {
-    fontSize: 15,
-    fontWeight: "bold",
-    color: "#1e293b",
+  statusDotLive: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: "#c084fc",
   },
-  recordCategory: {
+  monitorText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#c084fc",
+    letterSpacing: 1,
+  },
+  screenHeading: {
+    fontSize: 24,
+    fontWeight: "800",
+    color: "#ffffff",
+    letterSpacing: 0.5,
+  },
+  screenSubheading: {
     fontSize: 13,
-    color: "#0284c7",
-    fontWeight: "500",
+    color: "#94a3b8",
     marginTop: 2,
   },
-  actionsGroup: {
+  postureCard: {
+    backgroundColor: "#10121d",
+    borderRadius: 12,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: "#1e1b4b",
+    marginBottom: 20,
+  },
+  postureTag: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#c084fc",
+    letterSpacing: 1,
+    marginBottom: 4,
+  },
+  postureTitle: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#ffffff",
+    marginBottom: 4,
+  },
+  postureDesc: {
+    fontSize: 13,
+    color: "#94a3b8",
+    lineHeight: 18,
+    marginBottom: 14,
+  },
+  postureButton: {
+    backgroundColor: "#2e1065",
+    borderWidth: 1.5,
+    borderColor: "#a855f7",
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 46,
+  },
+  postureButtonText: {
+    color: "#ffffff",
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  sectionTitle: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#94a3b8",
+    letterSpacing: 1,
+    marginBottom: 10,
+  },
+  metricsGrid: {
+    flexDirection: "row",
+    gap: 8,
+    marginBottom: 20,
+  },
+  metricCard: {
+    flex: 1,
+    backgroundColor: "#10121d",
+    paddingVertical: 14,
+    alignItems: "center",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#1e1b4b",
+  },
+  metricNumber: {
+    fontSize: 22,
+    fontWeight: "800",
+    marginBottom: 2,
+  },
+  metricLabel: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#94a3b8",
+    letterSpacing: 0.8,
+  },
+  formContainer: {
+    backgroundColor: "#10121d",
+    borderRadius: 12,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: "#1e1b4b",
+    marginBottom: 16,
+  },
+  formHeading: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#ffffff",
+    marginBottom: 12,
+  },
+  textInput: {
+    backgroundColor: "#0a0b10",
+    borderWidth: 1,
+    borderColor: "#312e81",
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 12,
+    color: "#ffffff",
+    fontSize: 13,
+  },
+  inputLabel: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#94a3b8",
+    letterSpacing: 0.8,
+    marginBottom: 8,
+  },
+  selectorRow: {
+    flexDirection: "row",
+    gap: 6,
+    marginBottom: 14,
+  },
+  severityButton: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: "#312e81",
+    backgroundColor: "#0a0b10",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  severityButtonText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#94a3b8",
+  },
+  vectorScroll: {
+    flexDirection: "row",
+    gap: 8,
+    marginBottom: 16,
+  },
+  vectorChip: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+    backgroundColor: "#0a0b10",
+    borderWidth: 1,
+    borderColor: "#312e81",
+  },
+  vectorChipSelected: {
+    borderColor: "#c084fc",
+    backgroundColor: "#581c87",
+  },
+  vectorChipText: {
+    fontSize: 12,
+    color: "#94a3b8",
+    fontWeight: "500",
+  },
+  vectorChipTextSelected: {
+    color: "#ffffff",
+    fontWeight: "700",
+  },
+  submitButton: {
+    backgroundColor: "#6b21a8",
+    borderWidth: 1.5,
+    borderColor: "#c084fc",
+    paddingVertical: 14,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 48,
+    marginTop: 4,
+  },
+  submitButtonEdit: {
+    backgroundColor: "#d97706",
+    borderColor: "#fbbf24",
+  },
+  submitButtonText: {
+    color: "#ffffff",
+    fontSize: 14,
+    fontWeight: "800",
+    letterSpacing: 0.5,
+  },
+  searchField: {
+    backgroundColor: "#10121d",
+    borderWidth: 1,
+    borderColor: "#312e81",
+    borderRadius: 10,
+    padding: 12,
+    color: "#ffffff",
+    fontSize: 13,
+    marginBottom: 16,
+  },
+  logCard: {
+    backgroundColor: "#10121d",
+    borderRadius: 10,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: "#1e1b4b",
+    borderLeftWidth: 4,
+    marginBottom: 12,
+  },
+  logHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 8,
+  },
+  badgeRow: {
+    flexDirection: "row",
+    gap: 6,
+    alignItems: "center",
+  },
+  sevPill: {
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 4,
+  },
+  sevPillText: {
+    fontSize: 10,
+    fontWeight: "800",
+    letterSpacing: 0.5,
+  },
+  vectorPill: {
+    backgroundColor: "#1e1b4b",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 4,
+  },
+  vectorPillText: {
+    fontSize: 11,
+    color: "#e2e8f0",
+    fontWeight: "500",
+  },
+  timestamp: {
+    fontSize: 11,
+    color: "#64748b",
+    fontWeight: "500",
+  },
+  logTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#ffffff",
+    marginBottom: 6,
+  },
+  detailRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginBottom: 12,
+  },
+  detailLabel: {
+    fontSize: 11,
+    color: "#94a3b8",
+    fontWeight: "700",
+  },
+  detailValue: {
+    fontSize: 12,
+    color: "#c084fc",
+    fontFamily: "monospace",
+  },
+  detailIdLabel: {
+    fontSize: 11,
+    color: "#94a3b8",
+    fontWeight: "700",
+    marginLeft: 8,
+  },
+  detailIdValue: {
+    fontSize: 11,
+    color: "#cbd5e1",
+    fontFamily: "monospace",
+  },
+  logFooter: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    borderTopWidth: 1,
+    borderTopColor: "#1e1b4b",
+    paddingTop: 10,
+  },
+  statusButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    gap: 6,
+    minHeight: 34,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  statusText: {
+    fontSize: 11,
+    fontWeight: "800",
+  },
+  buttonActionGroup: {
     flexDirection: "row",
     gap: 8,
   },
-  editButton: {
-    backgroundColor: "#f59e0b",
+  editAction: {
+    backgroundColor: "#1e1b4b",
     paddingVertical: 6,
-    paddingHorizontal: 11,
+    paddingHorizontal: 12,
     borderRadius: 6,
-  },
-  deleteButton: {
-    backgroundColor: "#ef4444",
-    paddingVertical: 6,
-    paddingHorizontal: 11,
-    borderRadius: 6,
-  },
-  actionBtnLabel: {
-    color: "#ffffff",
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  emptyContainer: {
-    backgroundColor: "#ffffff",
-    padding: 24,
-    borderRadius: 12,
     borderWidth: 1,
-    borderColor: "#e2e8f0",
+    borderColor: "#4338ca",
+    justifyContent: "center",
+    minHeight: 34,
+  },
+  purgeAction: {
+    backgroundColor: "#881337",
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: "#f43f5e",
+    justifyContent: "center",
+    minHeight: 34,
+  },
+  actionLabel: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#ffffff",
+  },
+  emptyCard: {
+    backgroundColor: "#10121d",
+    padding: 24,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#1e1b4b",
     alignItems: "center",
   },
-  emptyText: {
+  emptyMessage: {
     color: "#94a3b8",
-    fontSize: 14,
+    fontSize: 13,
     textAlign: "center",
   },
 });
