@@ -1,17 +1,49 @@
-import { addDoc, collection, serverTimestamp } from "firebase/firestore";
-import { useState } from "react";
 import {
-    Alert,
-    Platform,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    TouchableOpacity,
-    View,
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  serverTimestamp,
+  updateDoc,
+} from "firebase/firestore";
+
+import { onAuthStateChanged, signInAnonymously } from "firebase/auth";
+
+import { useEffect, useState } from "react";
+
+import {
+  Alert,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from "react-native";
+
 import { SafeAreaView } from "react-native-safe-area-context";
-import { db } from "../config/firebase";
+import { auth, db } from "../config/firebase";
+
+type Incident = {
+  docId: string;
+  id: string;
+  title: string;
+  indicator: string;
+  severity: string;
+  vector: string;
+  status: string;
+  loggedAt: string;
+};
+
+const showAlert = (heading: string, message: string) => {
+  if (Platform.OS === "web") {
+    window.alert(`${heading}\n${message}`);
+  } else {
+    Alert.alert(heading, message);
+  }
+};
 
 export default function ReportScreen() {
   const [title, setTitle] = useState("");
@@ -20,16 +52,86 @@ export default function ReportScreen() {
   const [vector, setVector] = useState("Phishing");
   const [saving, setSaving] = useState(false);
 
-  const showAlert = (heading: string, message: string) => {
-    if (Platform.OS === "web") {
-      window.alert(`${heading}\n${message}`);
-    } else {
-      Alert.alert(heading, message);
-    }
+  const [userId, setUserId] = useState<string | null>(null);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [readError, setReadError] = useState("");
+
+  // ANONYMOUS AUTHENTICATION
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        setUserId(user.uid);
+      } else {
+        setUserId(null);
+
+        try {
+          await signInAnonymously(auth);
+        } catch (error) {
+          console.error(error);
+          showAlert("Error", "Authentication failed.");
+        }
+      }
+    });
+
+    return unsubscribe;
+  }, []);
+
+  // READ OPERATION
+
+  useEffect(() => {
+    setIncidents([]);
+    setLoading(true);
+    setReadError("");
+
+    if (!userId) return;
+
+    const unsubscribe = onSnapshot(
+      collection(db, "users", userId, "incidents"),
+
+      (snapshot) => {
+        const data = snapshot.docs.map((item) => ({
+          ...(item.data() as Omit<Incident, "docId">),
+          docId: item.id,
+        }));
+
+        setIncidents(data);
+        setLoading(false);
+        setReadError("");
+      },
+
+      (error) => {
+        console.error(error);
+        setLoading(false);
+        setReadError("Failed to load incidents.");
+      },
+    );
+
+    return unsubscribe;
+  }, [userId]);
+
+  // RESET FORM
+
+  const resetForm = () => {
+    setTitle("");
+    setIndicator("");
+    setSeverity("HIGH");
+    setVector("Phishing");
+    setEditId(null);
   };
 
+  // CREATE AND UPDATE OPERATIONS
+
   const handleSubmit = async () => {
-    if (saving) return;
+    if (saving || deleting) return;
+
+    if (!userId) {
+      showAlert("Error", "Authentication not ready.");
+      return;
+    }
 
     if (!title.trim() || !indicator.trim()) {
       showAlert("Validation", "Please fill all fields.");
@@ -39,26 +141,36 @@ export default function ReportScreen() {
     setSaving(true);
 
     try {
-      const docRef = await addDoc(collection(db, "incidents"), {
-        id: `SEC-${Math.floor(1000 + Math.random() * 9000)}`,
-        title: title.trim(),
-        indicator: indicator.trim(),
-        severity,
-        vector,
-        status: "Open",
-        loggedAt: new Date().toLocaleTimeString(),
-        createdAt: serverTimestamp(),
-      });
+      if (editId) {
+        // UPDATE
 
-      showAlert(
-        "Success",
-        `Incident saved successfully!\nDocument ID: ${docRef.id}`,
-      );
+        await updateDoc(doc(db, "users", userId, "incidents", editId), {
+          title: title.trim(),
+          indicator: indicator.trim(),
+          severity,
+          vector,
+          updatedAt: serverTimestamp(),
+        });
 
-      setTitle("");
-      setIndicator("");
-      setSeverity("HIGH");
-      setVector("Phishing");
+        showAlert("Success", "Incident updated successfully!");
+      } else {
+        // CREATE
+
+        await addDoc(collection(db, "users", userId, "incidents"), {
+          id: `SEC-${Math.floor(1000 + Math.random() * 9000)}`,
+          title: title.trim(),
+          indicator: indicator.trim(),
+          severity,
+          vector,
+          status: "Open",
+          loggedAt: new Date().toLocaleTimeString(),
+          createdAt: serverTimestamp(),
+        });
+
+        showAlert("Success", "Incident saved successfully!");
+      }
+
+      resetForm();
     } catch (error) {
       console.error(error);
       showAlert("Error", "Failed to save incident.");
@@ -67,15 +179,80 @@ export default function ReportScreen() {
     }
   };
 
+  // EDIT INCIDENT
+
+  const handleEdit = (incident: Incident) => {
+    if (saving || deleting) return;
+
+    setEditId(incident.docId);
+    setTitle(incident.title);
+    setIndicator(incident.indicator);
+    setSeverity(incident.severity);
+    setVector(incident.vector);
+  };
+
+  // DELETE OPERATION
+
+  const handleDelete = (incidentId: string) => {
+    if (!userId || saving || deleting) return;
+
+    const removeIncident = async () => {
+      setDeleting(true);
+
+      try {
+        await deleteDoc(doc(db, "users", userId, "incidents", incidentId));
+
+        if (editId === incidentId) {
+          resetForm();
+        }
+
+        showAlert("Success", "Incident deleted successfully!");
+      } catch (error) {
+        console.error(error);
+        showAlert("Error", "Failed to delete incident.");
+      } finally {
+        setDeleting(false);
+      }
+    };
+
+    if (Platform.OS === "web") {
+      if (window.confirm("Delete this incident?")) {
+        void removeIncident();
+      }
+    } else {
+      Alert.alert(
+        "Delete Incident",
+        "Are you sure you want to delete this incident?",
+        [
+          {
+            text: "Cancel",
+            style: "cancel",
+          },
+          {
+            text: "Delete",
+            style: "destructive",
+            onPress: () => void removeIncident(),
+          },
+        ],
+      );
+    }
+  };
+
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.tag}>CLOUD INCIDENT REPORTING</Text>
 
-        <Text style={styles.heading}>Report Incident</Text>
+        <Text style={styles.heading}>
+          {editId ? "Update Incident" : "Report Incident"}
+        </Text>
 
         <Text style={styles.subtitle}>
-          Submit incident reports directly to Firebase Firestore.
+          Manage incident reports directly in Firebase Firestore.
+        </Text>
+
+        <Text style={styles.connection}>
+          {userId ? "● Firebase Authenticated" : "Connecting to Firebase..."}
         </Text>
 
         <View style={styles.card}>
@@ -130,15 +307,88 @@ export default function ReportScreen() {
           </View>
 
           <TouchableOpacity
-            style={[styles.submitButton, saving && { opacity: 0.5 }]}
+            style={[
+              styles.submitButton,
+              (saving || deleting || !userId) && { opacity: 0.5 },
+            ]}
             onPress={handleSubmit}
-            disabled={saving}
+            disabled={saving || deleting || !userId}
           >
             <Text style={styles.submitText}>
-              {saving ? "Submitting..." : "Submit to Firebase"}
+              {saving
+                ? "Saving..."
+                : editId
+                  ? "Update Incident"
+                  : "Submit to Firebase"}
             </Text>
           </TouchableOpacity>
+
+          {editId && (
+            <TouchableOpacity
+              style={styles.cancelButton}
+              onPress={resetForm}
+              disabled={saving || deleting}
+            >
+              <Text style={styles.submitText}>Cancel Editing</Text>
+            </TouchableOpacity>
+          )}
         </View>
+
+        {/* SAVED INCIDENTS */}
+
+        <Text style={styles.sectionHeading}>
+          Saved Incidents ({incidents.length})
+        </Text>
+
+        {!userId ? (
+          <Text style={styles.emptyText}>Waiting for authentication...</Text>
+        ) : readError ? (
+          <Text style={styles.emptyText}>{readError}</Text>
+        ) : loading ? (
+          <Text style={styles.emptyText}>Loading incidents...</Text>
+        ) : incidents.length === 0 ? (
+          <Text style={styles.emptyText}>No incidents found.</Text>
+        ) : null}
+
+        {incidents.map((incident) => (
+          <View key={incident.docId} style={styles.incidentCard}>
+            <Text style={styles.incidentId}>{incident.id}</Text>
+
+            <Text style={styles.incidentTitle}>{incident.title}</Text>
+
+            <Text style={styles.incidentDetail}>
+              Target: {incident.indicator}
+            </Text>
+
+            <Text style={styles.incidentDetail}>
+              Severity: {incident.severity}
+            </Text>
+
+            <Text style={styles.incidentDetail}>Vector: {incident.vector}</Text>
+
+            <Text style={styles.incidentDetail}>Status: {incident.status}</Text>
+
+            <Text style={styles.incidentDetail}>Time: {incident.loggedAt}</Text>
+
+            <View style={styles.actionRow}>
+              <TouchableOpacity
+                style={styles.editButton}
+                onPress={() => handleEdit(incident)}
+                disabled={saving || deleting}
+              >
+                <Text style={styles.actionText}>Edit</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.deleteButton}
+                onPress={() => handleDelete(incident.docId)}
+                disabled={saving || deleting}
+              >
+                <Text style={styles.actionText}>Delete</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ))}
 
         <Text style={styles.footer}>CLOUD DATABASE • FIREBASE FIRESTORE</Text>
       </ScrollView>
@@ -171,6 +421,11 @@ const styles = StyleSheet.create({
     color: "#94a3b8",
     fontSize: 14,
     marginBottom: 24,
+  },
+  connection: {
+    color: "#c084fc",
+    fontSize: 12,
+    marginBottom: 16,
   },
   card: {
     backgroundColor: "#10121d",
@@ -229,6 +484,73 @@ const styles = StyleSheet.create({
     color: "#ffffff",
     fontSize: 15,
     fontWeight: "800",
+  },
+  cancelButton: {
+    backgroundColor: "#334155",
+    borderRadius: 8,
+    padding: 14,
+    alignItems: "center",
+    marginTop: 10,
+  },
+  sectionHeading: {
+    color: "#ffffff",
+    fontSize: 22,
+    fontWeight: "800",
+    marginTop: 30,
+    marginBottom: 16,
+  },
+  emptyText: {
+    color: "#94a3b8",
+    textAlign: "center",
+    padding: 20,
+  },
+  incidentCard: {
+    backgroundColor: "#10121d",
+    borderWidth: 1,
+    borderColor: "#312e81",
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 12,
+  },
+  incidentId: {
+    color: "#c084fc",
+    fontSize: 12,
+    fontWeight: "700",
+    marginBottom: 8,
+  },
+  incidentTitle: {
+    color: "#ffffff",
+    fontSize: 18,
+    fontWeight: "800",
+    marginBottom: 10,
+  },
+  incidentDetail: {
+    color: "#94a3b8",
+    fontSize: 13,
+    marginBottom: 6,
+  },
+  actionRow: {
+    flexDirection: "row",
+    gap: 10,
+    marginTop: 12,
+  },
+  editButton: {
+    flex: 1,
+    backgroundColor: "#581c87",
+    borderRadius: 8,
+    padding: 12,
+    alignItems: "center",
+  },
+  deleteButton: {
+    flex: 1,
+    backgroundColor: "#991b1b",
+    borderRadius: 8,
+    padding: 12,
+    alignItems: "center",
+  },
+  actionText: {
+    color: "#ffffff",
+    fontWeight: "700",
   },
   footer: {
     color: "#64748b",
